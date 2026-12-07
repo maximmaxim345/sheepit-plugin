@@ -58,6 +58,7 @@ class SheepItSceneProperties(bpy.types.PropertyGroup):
             ("animation", "Animation", "Render a series of frames")
         ],
         name="Render Type",
+        default="animation",
     )
     anim_split: bpy.props.EnumProperty(
         name="Split each frame in",
