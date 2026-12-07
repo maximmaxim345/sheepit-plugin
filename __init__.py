@@ -15,19 +15,6 @@
 from . import operators, renderpanel_ui, properties, preferences
 
 
-bl_info = {
-    "name": "SheepIt!",
-    "author": "Maxim Raznatovski",
-    "description": "Upload Your Projects Directly to the SheepIt! Renderfarm",
-    "blender": (2, 80, 0),
-    "version": (0, 2, 5),
-    "location": "Properties > Render > SheepIt! Renderfarm",
-    "warning": "",
-    "support": "COMMUNITY",
-    "category": "Render"
-}
-
-
 def register():
     operators.register()
     renderpanel_ui.register()
