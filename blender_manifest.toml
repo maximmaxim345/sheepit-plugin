@@ -1,0 +1,35 @@
+schema_version = "1.0.0"
+
+id = "sheepit"
+version = "0.3.0"
+name = "SheepIt!"
+tagline = "Upload your projects directly to the SheepIt! render farm"
+maintainer = "Maxim Raznatovski"
+type = "add-on"
+
+website = "https://github.com/maximmaxim345/sheepit-plugin"
+
+tags = ["Render"]
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+wheels = [
+  "./wheels/requests_toolbelt-1.0.0-py2.py3-none-any.whl",
+]
+
+[permissions]
+network = "Log in to SheepIt! and upload projects"
+files = "Save a packed copy of the blend file for upload"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git",
+  "/.gitignore",
+  "/.vscode/",
+  "/*.zip",
+]

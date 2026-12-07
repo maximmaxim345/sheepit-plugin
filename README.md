@@ -1,7 +1,8 @@
 ## Blender Plugin for the SheepIt! Renderfarm
 ### Installation
+Requires Blender 4.2 or newer.
 1. Download this plugin under [releases](https://github.com/maximmaxim345/sheepit-plugin/releases)
-2. Install the zip in Blender under Edit > preferences > Install
+2. Install the zip in Blender under Edit > Preferences > Get Extensions > Install from Disk
 ### Usage
 1. Login under Render > SheepIt! in the Properties Editor
 2. Change all settings as desired

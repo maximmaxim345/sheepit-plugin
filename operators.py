@@ -43,6 +43,8 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
     bl_label = "Send to SheepIt!"
     @classmethod
     def poll(cls, context):
+        if not bpy.app.online_access:
+            return False
         # test if logged in
         preferences = context.preferences.addons[__package__].preferences
         if not preferences.logged_in:
@@ -316,10 +318,11 @@ class SHEEPIT_OT_logout(bpy.types.Operator):
 
         # import cookies
         session.import_session(json.loads(preferences.cookies))
-        try:
-            session.logout()
-        except sheepit.NetworkException as e:
-            self.report({'INFO'}, str(e))
+        if bpy.app.online_access:
+            try:
+                session.logout()
+            except sheepit.NetworkException as e:
+                self.report({'INFO'}, str(e))
 
         # delete preferences
         preferences.logged_in = False
@@ -336,6 +339,8 @@ class SHEEPIT_OT_refresh_profile(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
+        if not bpy.app.online_access:
+            return False
         # test if logged in
         preferences = context.preferences.addons[__package__].preferences
         if not preferences.logged_in:
@@ -423,7 +428,7 @@ class SHEEPIT_OT_login(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         preferences = context.preferences.addons[__package__].preferences
-        return not preferences.logged_in
+        return bpy.app.online_access and not preferences.logged_in
 
     def invoke(self, context, event):
         wm = context.window_manager

@@ -46,6 +46,8 @@ class LoginPanel(SheepItRenderPanel, bpy.types.Panel):
         return not preferences.logged_in
 
     def draw(self, context):
+        if not bpy.app.online_access:
+            self.layout.label(text="Enable \"Allow Online Access\" in the preferences")
         self.layout.operator("sheepit.login")
         self.layout.operator("sheepit.create_account")
 

@@ -17,7 +17,7 @@ import os
 import requests.sessions
 import requests.cookies
 import html.parser
-from .requests_toolbelt.multipart import encoder
+from requests_toolbelt.multipart import encoder
 
 
 class NetworkException(Exception):
