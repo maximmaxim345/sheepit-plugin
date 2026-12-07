@@ -14,6 +14,8 @@
 
 import sys
 import os
+import json
+import time
 import requests.sessions
 import requests.cookies
 import html.parser
@@ -114,156 +116,130 @@ class Sheepit():
 
         return p.data
 
-    def request_upload_token(self):
-        """ Requests a upload token from the Server
-            This token should be used with:
+    def upload_file(self, path_to_file, progress_callback):
+        """ Uploads the selected file to the Server and returns its token
 
-            upload_file() and
-            add_job()
+            progress_callback is called with the uploaded fraction
+            Use get_project_form() and add_job() to add the uploaded project
 
             Raises:
             NetworkError on a failed connection
-            UploadException if the maximum number of simultaneous
-                projects had been reached """
-        try:
-            r = self.session.get(f"https://{self.domain}/getstarted",
-                                 timeout=5)
-        except requests.exceptions.Timeout:
-            raise NetworkException("Timed out")
-        except requests.exceptions.RequestException:
-            raise NetworkException("Failed connecting to the sheepit server")
-
-        p = TokenParser()
-        p.feed(str(r.text))
-        p.close()
-        if p.token == "":
-            raise UploadException(
-                "Error getting Upload Token, "
-                "maximum number of simultaneous Projects reached"
-            )
-        return p.token
-
-    def upload_file(self, token, path_to_file):
-        """ Uploads the selected file to the Server
-
-            Use get_upload_progress() to track the upload progress
-            and add_job() to add the uploaded project
-
-            Raises:
-            NetworkError on a failed connection """
+            LoginException if the session expired
+            UploadException if the server rejected the file """
         with open(path_to_file, "rb") as f:
+            form = encoder.MultipartEncoder({
+                "addproject_archive": (os.path.split(path_to_file)[1], f, "application/octet-stream")
+            })
+            monitor = encoder.MultipartEncoderMonitor(
+                form, lambda m: progress_callback(m.bytes_read / m.len))
             try:
-                form = encoder.MultipartEncoder({
-                    "UPLOAD_IDENTIFIER": token,
-                    "addjob_archive": (os.path.split(path_to_file)[1], f, "multipart/form-data")
-                })
-                headers = {"Prefer": "respond-async",
-                           "Content-Type": form.content_type}
                 r = self.session.post(
-                    f"https://{self.domain}/project/internal/upload", data=form, headers=headers)
-            except requests.exceptions.RequestException as e:
+                    f"https://{self.domain}/project/internal/upload",
+                    data=monitor, headers={"Content-Type": monitor.content_type})
+            except requests.exceptions.RequestException:
                 raise NetworkException(
                     "Failed connecting to the sheepit server")
+        if r.url.startswith(f"https://{self.domain}/user/signin"):
+            raise LoginException("Please Log in")
+        add_url = f"https://{self.domain}/project/add/"
+        if not r.url.startswith(add_url):
+            raise UploadException(page_text(r.text) or "Upload failed")
+        return r.url[len(add_url):]
 
-    def get_upload_progress(self, token):
-        """ Returns the upload progress in percent
-
-            Raises:
-            NetworkError on a failed connection """
-        try:
-            r = self.session.post(
-                f"https://{self.domain}/project/internal/progress", data={
-                    "uid": token
-                },
-                timeout=5
-            )
-            dict = eval(r.content)
-            return int(dict['bytes_processed'])/int(dict['content_length'])
-        except requests.exceptions.RequestException:
-            raise NetworkException("Failed connecting to the sheepit server")
-        except SyntaxError:
-            return
-
-    def add_job(self, token, animation=True, cpu=True, cuda=False,
-                opencl=False, public=True, mp4=False,
-                anim_start_frame=None, anim_end_frame=None,
-                anim_step_frame=None, still_frame=None, max_ram=None,
-                split_tiles=None, split_layers=None, split_by_layers=False):
-        """ Uploads the selected file to the Server
-
-            Use upload_file() to upload the file
+    def get_project_form(self, token):
+        """ Waits until the server analysed the uploaded file
+            and returns the parsed project settings form
 
             Raises:
-            NetworkError on a failed connection """
-        param_start_frame = 0
-        param_end_frame = 0
-        param_step_frame = 1
-        param_split_tiles = -1
-        param_split_layers = None
+            NetworkError on a failed connection
+            UploadException if the file could not be analysed """
+        while True:
+            try:
+                r = self.session.get(
+                    f"https://{self.domain}/project/add_analyse/{token}", timeout=30)
+            except requests.exceptions.RequestException:
+                raise NetworkException("Failed connecting to the sheepit server")
+            try:
+                status = json.loads(r.text)["status"]
+            except ValueError:
+                break
+            if status not in ("RETRY", "PROCESSING"):
+                raise UploadException(f"Analysis failed: {status}")
+            time.sleep(5)
+        form = ProjectFormParser()
+        form.feed(r.text)
+        form.close()
+        if "addproject_exe_0" not in form.values:
+            raise UploadException(page_text(r.text) or "Analysis failed")
+        return form
 
-        if split_by_layers:
-            param_split_layers = split_layers
-        else:
-            param_split_tiles = split_tiles
+    def add_job(self, token, form, animation=True, gpu=False, public=True,
+                mp4=False, anim_start_frame=None, anim_end_frame=None,
+                anim_step_frame=None, still_frame=None, split_tiles=None):
+        """ Adds the uploaded project and returns its url
 
+            Use get_project_form() to get the form
+
+            Raises:
+            NetworkError on a failed connection
+            UploadException if the server rejected the project """
+        project_type = "animation" if animation else "singleframe"
+        if project_type not in form.choices.get("addproject_change_type_0", []):
+            raise UploadException(
+                f"SheepIt! does not allow a {project_type} project for this file")
+        compute_method = "8" if gpu else "1"
+        if compute_method not in form.choices.get("compute_method", []):
+            raise UploadException(
+                f"SheepIt! does not allow {'GPU' if gpu else 'CPU'} rendering for this file")
+
+        values = form.values
         if animation:
-            param_start_frame = anim_start_frame
-            param_end_frame = anim_end_frame
-            param_step_frame = anim_step_frame
+            start_frame = anim_start_frame
+            end_frame = anim_end_frame
+            step_frame = anim_step_frame
+            split_samples = values.get(
+                "addproject_split_animation_sample_range_value_0", "")
         else:
-            param_start_frame = still_frame
-
-        try:
-            r = self.session.get(
-                f"https://{self.domain}/project/add")
-        except requests.exceptions.RequestException:
-            raise NetworkException("Failed connecting to the sheepit server")
-        parser = AddJobParser()
-        parser.feed(str(r.text))
-        parser.close()
-
-        compute_method = 0
-        if parser.data['addjob_engine_0'] == "BLENDER_EEVEE":
-            cpu = False
-        if cpu:
-            compute_method += 1
-        if cuda:
-            compute_method += 2
-        if opencl:
-            compute_method += 4
+            start_frame = still_frame
+            end_frame = 0
+            step_frame = 1
+            split_samples = values.get("addproject_split_sample_range_value_0", "")
+        tiles = values.get("addproject_split_tiles_number_0", "")
+        if animation and "addproject_split_tiles_number_0" in form.choices:
+            tiles = split_tiles
+        elif animation and split_tiles != "1":
+            raise UploadException(
+                "SheepIt! does not allow splitting frames for this file")
 
         settings = {
-            "type": "animation" if animation else "singleframe",
+            "type": project_type,
             "compute_method": compute_method,
-            "executable": parser.data["addjob_exe"],
-            "engine": parser.data['addjob_engine_0'],
-            "render_on_gpu_headless": "1",
+            "executable": values["addproject_exe_0"],
+            "token": token,
             "public_render": "1" if public else "0",
-            "public_thumbnail": "0",
-            "generate_mp4": "1" if mp4 else "0",
-            "start_frame": param_start_frame,
-            "end_frame": param_end_frame,
-            "step_frame": param_step_frame,
-            "archive": parser.data['addjob_archive_0'],
-            "max_ram_optional": "",
-            "path": parser.data['addjob_path_0'],
-            "framerate": parser.data['addjob_framerate_0'],
-            "width": parser.data['addjob_width_0'],
-            "height": parser.data['addjob_height_0'],
-            "split_tiles": param_split_tiles,
-            "exr": "0",
-            "cycles_samples": parser.data['addjob_cycles_samples_0'],
-            "samples_pixel": parser.data['addjob_samples_pixel_0'],
-            "image_extension": parser.data['addjob_image_extension_0'],
-            "use_adaptive_sampling": "1"
+            "public_thumbnail": "1" if "public_thumbnail" in form.checked else "0",
+            "generate_mp4": "1" if animation and mp4 else "0",
+            "start_frame": start_frame,
+            "end_frame": end_frame,
+            "step_frame": step_frame,
+            "split_tiles": tiles,
+            "split_samples": split_samples,
         }
-        if param_split_layers:
-            settings["split_samples"] = param_split_layers
+        for name in ("engine", "denoising", "osl", "color_management",
+                     "render_on_gpu_headless", "archive", "max_ram_optional",
+                     "path", "framerate", "output_path", "width", "height",
+                     "use_adaptive_sampling", "cycles_samples",
+                     "samples_pixel", "image_extension"):
+            settings[name] = values.get(f"addproject_{name}_0", "")
+
         try:
             r = self.session.post(
                 f"https://{self.domain}/project/add_internal", data=settings)
         except requests.exceptions.RequestException:
             raise NetworkException("Failed connecting to the sheepit server")
+        if not r.text.startswith("http"):
+            raise UploadException(page_text(r.text) or "Adding the project failed")
+        return r.text.strip()
 
     def import_session(self, dict):
         """ Imports all cookies from a dictionary
@@ -353,66 +329,59 @@ class ProfileParser(html.parser.HTMLParser):
             self.dt_data = ""
 
 
-class TokenParser(html.parser.HTMLParser):
-    """ Parses the get started page to return a upload token """
+class ProjectFormParser(html.parser.HTMLParser):
+    """ Parses the project settings form shown after a file was analysed """
 
     def __init__(self):
         html.parser.HTMLParser.__init__(self)
-        self.token = ""
+        self.values = {}
+        self.choices = {}
+        self.checked = set()
+        self.select_id = None
 
     def handle_starttag(self, tag, attributes):
-        if tag == 'input':
-            isToken = False
-            for name, value in attributes:
-                if(name == "name" and value == "UPLOAD_IDENTIFIER"):
-                    isToken = True
-            if isToken:
-                for name, value in attributes:
-                    if(name == "value"):
-                        self.token = value
+        attributes = dict(attributes)
+        if tag == "input" and attributes.get("type") == "radio":
+            self.choices.setdefault(attributes.get("name"), []).append(
+                attributes.get("value"))
+        elif tag == "input" and "id" in attributes:
+            self.values[attributes["id"]] = attributes.get("value", "")
+            if "checked" in attributes:
+                self.checked.add(attributes["id"])
+        elif tag == "select":
+            self.select_id = attributes.get("id")
+            self.choices[self.select_id] = []
+        elif tag == "option" and self.select_id:
+            self.choices[self.select_id].append(attributes.get("value"))
+            if "selected" in attributes or self.select_id not in self.values:
+                self.values[self.select_id] = attributes.get("value")
 
-class AddJobParser(html.parser.HTMLParser):
-    """ Parses the step 2 Page in the upload process """
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self.select_id = None
 
+
+class TextParser(html.parser.HTMLParser):
     def __init__(self):
         html.parser.HTMLParser.__init__(self)
-        self.data = {
-            "addjob_engine_0": "",
-            "addjob_archive_0": "",
-            "addjob_path_0": "",
-            "addjob_framerate_0": "",
-            "addjob_cycles_samples_0": "",
-            "addjob_samples_pixel_0": "",
-            "addjob_image_extension_0": "",
-            "addjob_width_0": "",
-            "addjob_height_0": "",
-            "addjob_exe": "",
-        }
-        self.is_in_addjob = False
+        self.parts = []
+        self.skip = False
 
     def handle_starttag(self, tag, attributes):
-        if tag == 'input':
-            is_valid = False
-            id = ""
-            for name, value in attributes:
-                if(name == "id" and (value in self.data)):
-                    is_valid = True
-                    id = value
-            if is_valid:
-                for name, value in attributes:
-                    if(name == "value"):
-                        self.data[id] = value
-        elif tag == 'select':
-            for name, value in attributes:
-                if name == "id" and value == "addjob_exe":
-                    self.is_in_addjob = True
-        elif tag == 'option' and self.is_in_addjob:
-            isDefault = False
-            addjob_exe = ""
-            for name, value in attributes:
-                if name == "value":
-                    isDefault = True # we will use the first option as default
-                    addjob_exe = value
-            if isDefault:
-                self.data["addjob_exe"] = addjob_exe
-                self.is_in_addjob = False
+        if tag in ("script", "style"):
+            self.skip = True
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.skip = False
+
+    def handle_data(self, data):
+        if not self.skip and data.strip():
+            self.parts.append(data.strip())
+
+
+def page_text(page):
+    parser = TextParser()
+    parser.feed(page)
+    parser.close()
+    return " ".join(parser.parts)

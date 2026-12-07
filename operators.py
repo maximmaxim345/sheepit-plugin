@@ -17,7 +17,7 @@ import os
 import json
 import threading
 from . import sheepit
-import time
+from .properties import SUPPORTED_RENDERERS
 import subprocess
 
 
@@ -50,20 +50,8 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
         if not preferences.logged_in:
             return False
         # test if renderer is supported
-        supported_renderers = {'CYCLES', 'BLENDER_EEVEE'}
-        engine = bpy.context.scene.render.engine
-        if engine not in supported_renderers:
+        if bpy.context.scene.render.engine not in SUPPORTED_RENDERERS:
             return False
-        # Test if at least one device is selected
-        if engine == 'CYCLES':
-            if not (context.scene.sheepit_properties.cpu or
-                    context.scene.sheepit_properties.cuda or
-                    context.scene.sheepit_properties.opencl):
-                return False
-        else:
-            if not (context.scene.sheepit_properties.nvidia or
-                    context.scene.sheepit_properties.amd):
-                return False
         # test if allready uploading
         if 'sheepit' in bpy.context.window_manager and \
                 'upload_active' in bpy.context.window_manager['sheepit']:
@@ -92,6 +80,7 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
                 self.cancel(context)
                 return {'CANCELLED'}
 
+            self.report({'INFO'}, f"Project added: {self.project_url}")
             bpy.context.window_manager['sheepit']['upload_status'] = "Project uploaded!"
             self.cancel(context)
             return {'FINISHED'}
@@ -103,33 +92,17 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
         self.cookies = json.loads(preferences.cookies)
 
         # prepare variables
-        self.animation = context.scene.sheepit_properties.type == 'animation'
-        self.amd = False
-        self.nvidia = False
-        self.cpu = False
-        if bpy.context.scene.render.engine == 'CYCLES':
-            self.cpu = context.scene.sheepit_properties.cpu
-            self.amd = context.scene.sheepit_properties.opencl
-            self.nvidia = context.scene.sheepit_properties.cuda
-        else:
-            self.amd = context.scene.sheepit_properties.amd
-            self.nvidia = context.scene.sheepit_properties.nvidia
-        self.public = context.scene.sheepit_properties.public
-        self.mp4 = context.scene.sheepit_properties.mp4
+        properties = context.scene.sheepit_properties
+        self.animation = properties.type == 'animation'
+        self.gpu = (properties.compute_method == 'GPU' or
+                    bpy.context.scene.render.engine != 'CYCLES')
+        self.public = properties.public
+        self.mp4 = properties.mp4
         self.frame_start = context.scene.frame_start
         self.frame_end = context.scene.frame_end
         self.frame_step = context.scene.frame_step
         self.frame_current = context.scene.frame_current
-
-        self.split_by_layers = False
-        if bpy.context.scene.render.engine == 'CYCLES' \
-                and bpy.context.scene.use_nodes:
-            self.split_by_layers = True
-        self.split_tiles = context.scene.sheepit_properties.anim_split
-        if self.animation:
-            self.split_layers = context.scene.sheepit_properties.anim_layer_split
-        else:
-            self.split_layers = context.scene.sheepit_properties.still_layer_split
+        self.split_tiles = properties.anim_split
 
         # Save file
         blend_name = os.path.split(bpy.data.filepath)[1]
@@ -155,9 +128,6 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
         self.thread = threading.Thread(target=self.send_project)
         self.thread.start()
 
-        self.upload_thread = threading.Thread(target=self.update_progress)
-        self.uploading = True
-
         wm = context.window_manager
         self._timer = wm.event_timer_add(0.1, window=context.window)
         wm.modal_handler_add(self)
@@ -174,11 +144,6 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
         # import cookies
         session.import_session(self.cookies)
 
-        self.status = "Testing connection"
-
-        # Since the new API testing the connection became a more complex
-        # We will just assume that the user is logged in
-        
         self.progress = 5
 
         self.status = "Preparing Scene"
@@ -212,85 +177,47 @@ class SHEEPIT_OT_send_project(bpy.types.Operator):
 
         self.progress = 10
 
-        self.status = "Getting Token"
-
-        # request a upload token from the SheepIt server
-        token = ""
         try:
-            token = session.request_upload_token()
-        except sheepit.NetworkException as e:
-            self.error = str(e)
-            self.error_at = "token"
-            return
-        except sheepit.UploadException as e:
-            self.error = str(e)
-            self.error_at = "token"
-            return
-        self.progress = 15
-
-        self.status = "Uploading File"
-
-        self.token = token
-        self.upload_thread.start()
-
-        # upload the file
-        try:
-            session.upload_file(token, self.filepath)
-        except sheepit.NetworkException as e:
-            self.error = str(e)
             self.error_at = "upload"
-            self.uploading = False
-            return
-        self.uploading = False
-        if self.upload_thread.is_alive():
-            self.upload_thread.join()
-        self.progress = 95
+            self.status = "Uploading File"
+            token = session.upload_file(self.filepath, self.update_progress)
 
-        self.status = "Adding Project"
-        try:
-            session.add_job(token,
-                            animation=self.animation,
-                            cpu=self.cpu,
-                            cuda=self.nvidia,
-                            opencl=self.amd,
-                            public=self.public,
-                            mp4=self.mp4,
-                            anim_start_frame=self.frame_start,
-                            anim_end_frame=self.frame_end,
-                            anim_step_frame=self.frame_step,
-                            still_frame=self.frame_current,
-                            max_ram="",
-                            split_by_layers=self.split_by_layers,
-                            split_layers=self.split_layers,
-                            split_tiles=self.split_tiles)
-        except sheepit.NetworkException as e:
-            self.error = str(e)
+            self.error_at = "analyse"
+            self.status = "Waiting for SheepIt! to analyse the file"
+            form = session.get_project_form(token)
+
             self.error_at = "add project"
+            self.status = "Adding Project"
+            self.progress = 95
+            self.project_url = session.add_job(
+                token, form,
+                animation=self.animation,
+                gpu=self.gpu,
+                public=self.public,
+                mp4=self.mp4,
+                anim_start_frame=self.frame_start,
+                anim_end_frame=self.frame_end,
+                anim_step_frame=self.frame_step,
+                still_frame=self.frame_current,
+                split_tiles=self.split_tiles)
+        except sheepit.LoginException as e:
+            self.error = str(e)
+            self.error_at = "login"
+            return
+        except (sheepit.NetworkException, sheepit.UploadException) as e:
+            self.error = str(e)
+            return
+        self.error_at = ""
         self.progress = 100
-        return
 
-    def update_progress(self):
-        session = sheepit.Sheepit()
-
-        # import cookies
-        session.import_session(self.cookies)
-        while self.uploading:
-            time.sleep(1)
-            try:
-                p = session.get_upload_progress(self.token)
-                if p:
-                    self.progress = int(15+(p*80))
-            except Exception:
-                pass
+    def update_progress(self, fraction):
+        self.progress = int(10 + fraction * 80)
 
     def cancel(self, context):
         wm = context.window_manager
         wm.event_timer_remove(self._timer)
         bpy.context.window_manager['sheepit']['upload_active'] = False
         del bpy.context.window_manager['sheepit']['progress']
-        self.uploading = False
-        if self.upload_thread.is_alive():
-            self.upload_thread.join()
         if self.thread.is_alive():
             self.thread.join()
         try:

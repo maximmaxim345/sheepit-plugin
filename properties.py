@@ -15,6 +15,9 @@
 import bpy
 
 
+SUPPORTED_RENDERERS = {'CYCLES', 'BLENDER_EEVEE', 'BLENDER_EEVEE_NEXT'}
+
+
 def register():
     bpy.utils.register_class(SheepItSceneProperties)
     bpy.types.Scene.sheepit_properties = bpy.props.PointerProperty(
@@ -41,19 +44,13 @@ class SheepItSceneProperties(bpy.types.PropertyGroup):
         "ressources intensive for the server so only check it if "
         "you really need it.")
 
-    # Cycles specific
-    cpu: bpy.props.BoolProperty(
-        "CPU", description="Render on CPU", default=True)
-    cuda: bpy.props.BoolProperty(
-        "CUDA", description="Render on Nvidia GPUs", default=False)
-    opencl: bpy.props.BoolProperty(
-        "OPEN-CL", description="Render on AMD GPUs", default=False)
-
-    # Eevee specific
-    nvidia: bpy.props.BoolProperty(
-        "NVIDIA", description="Render on Nvidia GPUs", default=True)
-    amd: bpy.props.BoolProperty(
-        "AMD", description="Render on AMD GPUs", default=True)
+    compute_method: bpy.props.EnumProperty(
+        name="Compute Method",
+        items=[
+            ("CPU", "CPU", "Render on CPUs"),
+            ("GPU", "GPU", "Render on GPUs"),
+        ]
+    )
 
     type: bpy.props.EnumProperty(
         items=[
@@ -67,7 +64,7 @@ class SheepItSceneProperties(bpy.types.PropertyGroup):
         description="To increase the render time allowed by frame you "
         "can split each frame in tiles. These tiles will create a "
         "chessboard to compose your final fame. "
-        "You are allowed a maximum of 30 min per tile.",
+        "You are allowed a maximum of 20 min per tile.",
         items=[
             ("1", "Full frame", "Don't split the Image"),
             ("2", "2x2", "Split the Image into 4 parts"),
@@ -75,20 +72,4 @@ class SheepItSceneProperties(bpy.types.PropertyGroup):
             ("5", "5x5", "Split the Image into 25 parts"),
             ("6", "6x6", "Split the Image into 36 parts"),
         ]
-    )
-    still_layer_split: bpy.props.IntProperty(
-        name="Split frame into",
-        description="Split the frame into multiple layers to speed up rendertime.",
-        default=4,
-        min=4,
-        max=32,
-        step=1
-    )
-    anim_layer_split: bpy.props.IntProperty(
-        name="Split each frame into",
-        description="Split each frame into multiple layers to speed up rendertime.",
-        default=1,
-        min=1,
-        max=64,
-        step=1
     )
